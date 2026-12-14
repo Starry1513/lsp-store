@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import io.github.tophtab.lspstore.data.popular.PopularMetric
 import io.github.tophtab.lspstore.data.popular.PopularPeriod
 import io.github.tophtab.lspstore.data.popular.PopularRanking
 import io.github.tophtab.lspstore.di.AppContainer
@@ -17,6 +18,7 @@ import kotlinx.coroutines.launch
 
 data class PopularUiState(
     val period: PopularPeriod = PopularPeriod.WEEK,
+    val metric: PopularMetric = PopularMetric.DOWNLOADS,
     val loading: Boolean = true,
     val ranking: PopularRanking? = null,
     val error: String? = null,
@@ -29,22 +31,29 @@ class PopularViewModel(private val container: AppContainer) : ViewModel() {
     private var job: Job? = null
 
     init {
-        load(PopularPeriod.WEEK, force = false)
+        load(PopularPeriod.WEEK, PopularMetric.DOWNLOADS, force = false)
     }
 
     fun select(period: PopularPeriod) {
-        if (period == _state.value.period && _state.value.ranking != null) return
-        load(period, force = false)
+        val cur = _state.value
+        if (period == cur.period && cur.ranking != null && cur.ranking.metric == cur.metric) return
+        load(period, cur.metric, force = false)
     }
 
-    fun refresh() = load(_state.value.period, force = true)
+    fun selectMetric(metric: PopularMetric) {
+        val cur = _state.value
+        if (metric == cur.metric && cur.ranking != null && cur.ranking.period == cur.period) return
+        load(cur.period, metric, force = false)
+    }
 
-    private fun load(period: PopularPeriod, force: Boolean) {
+    fun refresh() = load(_state.value.period, _state.value.metric, force = true)
+
+    private fun load(period: PopularPeriod, metric: PopularMetric, force: Boolean) {
         job?.cancel()
-        _state.update { it.copy(period = period, loading = true, error = null) }
+        _state.update { it.copy(period = period, metric = metric, loading = true, error = null) }
         job = viewModelScope.launch {
             try {
-                val ranking = container.popularRepository.ranking(period, forceRefresh = force)
+                val ranking = container.popularRepository.ranking(period, metric, forceRefresh = force)
                 _state.update { it.copy(loading = false, ranking = ranking) }
             } catch (cancellation: CancellationException) {
                 throw cancellation

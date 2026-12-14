@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.tophtab.lspstore.R
 import io.github.tophtab.lspstore.data.popular.PopularEntry
+import io.github.tophtab.lspstore.data.popular.PopularMetric
 import io.github.tophtab.lspstore.data.popular.PopularPeriod
 import io.github.tophtab.lspstore.ui.LocalAppContainer
 import io.github.tophtab.lspstore.ui.components.ModuleAvatar
@@ -51,6 +52,11 @@ fun PopularScreen(
     val viewModel: PopularViewModel = viewModel(factory = PopularViewModel.factory(container))
     val state by viewModel.state.collectAsStateWithLifecycle()
     val periods = PopularPeriod.entries
+    val metrics = PopularMetric.entries
+    val metricLabels = listOf(
+        stringResource(R.string.popular_metric_downloads),
+        stringResource(R.string.popular_metric_stars),
+    )
     val labels = listOf(
         stringResource(R.string.popular_day),
         stringResource(R.string.popular_week),
@@ -79,20 +85,30 @@ fun PopularScreen(
         KomiConstrainedContent(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             Column(modifier = Modifier.fillMaxSize()) {
                 KomiSegmented(
+                    segments = metricLabels.map { KomiSegment(it) },
+                    selectedIndex = metrics.indexOf(state.metric),
+                    onSelect = { viewModel.selectMetric(metrics[it]) },
+                    modifier = Modifier.padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 4.dp),
+                )
+                KomiSegmented(
                     segments = labels.map { KomiSegment(it) },
                     selectedIndex = periods.indexOf(state.period),
                     onSelect = { viewModel.select(periods[it]) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 8.dp),
                 )
                 val ranking = state.ranking
-                if (ranking != null && ranking.period == state.period) {
-                    val asOf = ranking.dataAsOf.atZone(ZoneId.systemDefault()).toLocalDate()
-                        .format(DateTimeFormatter.ISO_LOCAL_DATE)
-                    val note = stringResource(R.string.popular_as_of, asOf) + "  " + (
-                        ranking.baselineDay?.let {
+                if (ranking != null && ranking.period == state.period && ranking.metric == state.metric) {
+                    val updatedAt = ranking.fetchedAt.atZone(ZoneId.systemDefault())
+                        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                    val detail = when (ranking.metric) {
+                        PopularMetric.DOWNLOADS -> ranking.baselineDay?.let {
                             stringResource(R.string.popular_exact, it.format(DateTimeFormatter.ISO_LOCAL_DATE))
                         } ?: stringResource(R.string.popular_estimated)
-                        )
+                        PopularMetric.STARS -> ranking.baselineDay?.let {
+                            stringResource(R.string.popular_stars_exact, it.format(DateTimeFormatter.ISO_LOCAL_DATE))
+                        } ?: stringResource(R.string.popular_stars_estimated)
+                    }
+                    val note = stringResource(R.string.popular_as_of, updatedAt) + "  " + detail
                     KomiText(
                         text = note,
                         role = KomiTextRole.Body,
@@ -102,7 +118,7 @@ fun PopularScreen(
                     )
                 }
                 when {
-                    state.loading && (ranking == null || ranking.period != state.period) -> KomiLoading()
+                    state.loading && (ranking == null || ranking.period != state.period || ranking.metric != state.metric) -> KomiLoading()
                     state.error != null && ranking == null -> KomiError(
                         message = state.error.orEmpty(),
                         onRetry = viewModel::refresh,
@@ -113,7 +129,7 @@ fun PopularScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                     ) {
                         itemsIndexed(ranking.entries, key = { _, e -> e.module.packageName }) { index, entry ->
-                            PopularRow(index + 1, entry, onClick = { onOpenModule(entry.module.packageName) })
+                            PopularRow(index + 1, entry, ranking.metric, onClick = { onOpenModule(entry.module.packageName) })
                         }
                     }
                 }
@@ -123,7 +139,7 @@ fun PopularScreen(
 }
 
 @Composable
-private fun PopularRow(rank: Int, entry: PopularEntry, onClick: () -> Unit) {
+private fun PopularRow(rank: Int, entry: PopularEntry, metric: PopularMetric, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -157,17 +173,32 @@ private fun PopularRow(rank: Int, entry: PopularEntry, onClick: () -> Unit) {
             )
         }
         Column(horizontalAlignment = Alignment.End) {
-            KomiText(
-                text = "↓ " + compact(entry.downloads) + if (entry.exact) "" else "*",
-                role = KomiTextRole.Mono,
-                fontSize = 13.sp,
-            )
-            KomiText(
-                text = "★ " + entry.module.stars + (entry.starsGained?.takeIf { it > 0 }?.let { " +$it" } ?: ""),
-                role = KomiTextRole.Mono,
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (metric == PopularMetric.STARS) {
+                val starVal = (entry.starsGained ?: entry.module.stars).toLong()
+                KomiText(
+                    text = if (entry.exact) "★ +" + compact(starVal) else "★ " + compact(starVal) + "*",
+                    role = KomiTextRole.Mono,
+                    fontSize = 13.sp,
+                )
+                KomiText(
+                    text = "★ " + compact(entry.module.stars.toLong()) + (if (entry.downloads > 0) " · ↓ " + compact(entry.downloads) else ""),
+                    role = KomiTextRole.Mono,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                KomiText(
+                    text = "↓ " + compact(entry.downloads) + if (entry.exact) "" else "*",
+                    role = KomiTextRole.Mono,
+                    fontSize = 13.sp,
+                )
+                KomiText(
+                    text = "★ " + entry.module.stars + (entry.starsGained?.takeIf { it > 0 }?.let { " +$it" } ?: ""),
+                    role = KomiTextRole.Mono,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

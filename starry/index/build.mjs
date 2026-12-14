@@ -232,6 +232,42 @@ function rankings(modules, history, now) {
   return out
 }
 
+function starRankings(modules, history, now) {
+  const today = dayKey(now)
+  const out = {}
+  const visible = modules.filter((m) => !m.hide)
+  for (const [name, days] of Object.entries(PERIODS)) {
+    const cutoff = dayKey(new Date(now.getTime() - days * 86400000))
+    const baselineDay = [...history.keys()].filter((d) => d <= cutoff && d < today).sort().pop()
+    const baseline = baselineDay ? history.get(baselineDay) : null
+    const windowStart = now.getTime() - days * 86400000
+    const entries = visible.map((m) => {
+      const total = totalDownloads(m)
+      if (baseline) {
+        const beforeD = baseline.d?.[m.name]
+        const downloads = beforeD === undefined ? total : Math.max(0, total - beforeD)
+        const beforeS = baseline.s?.[m.name]
+        const starsGained = beforeS === undefined ? m.stargazerCount : Math.max(0, m.stargazerCount - beforeS)
+        return { name: m.name, downloads, total, starsGained }
+      }
+      const created = Date.parse(m.createdAt)
+      const activeInWindow = created > windowStart
+        || m.releases.some((r) => Date.parse(r.publishedAt || r.createdAt) > windowStart)
+      if (!activeInWindow || m.stargazerCount <= 0) return null
+      const downloads = created > windowStart
+        ? total
+        : m.releases.filter((r) => Date.parse(r.publishedAt || r.createdAt) > windowStart)
+          .reduce((s, r) => s + r.releaseAssets.reduce((t, a) => t + (a.downloadCount || 0), 0), 0)
+      return { name: m.name, downloads, total, starsGained: m.stargazerCount }
+    })
+      .filter((e) => e && (e.starsGained || 0) > 0)
+      .sort((a, b) => (b.starsGained || 0) - (a.starsGained || 0) || b.downloads - a.downloads || b.total - a.total)
+      .slice(0, 200)
+    out[name] = { exact: !!baseline, baseline: baselineDay || null, entries }
+  }
+  return out
+}
+
 function lite(m) {
   const { releases, ...rest } = m
   return { ...rest, totalDownloads: totalDownloads(m) }
@@ -258,13 +294,18 @@ async function main() {
   for (const [day, snap] of kept) fs.writeFileSync(path.join(OUT, "history", `${day}.json`), JSON.stringify(snap))
 
   const periods = rankings(modules, kept, now)
-  const used = new Set(Object.values(periods).flatMap((p) => p.entries.map((e) => e.name)))
+  const starPeriods = starRankings(modules, kept, now)
+  const used = new Set([
+    ...Object.values(periods).flatMap((p) => p.entries.map((e) => e.name)),
+    ...Object.values(starPeriods).flatMap((p) => p.entries.map((e) => e.name)),
+  ])
   const byName = new Map(modules.map((m) => [m.name, m]))
   const newest = modules.flatMap((m) => m.releases.map((r) => r.publishedAt || r.createdAt)).filter(Boolean).sort().pop()
   fs.writeFileSync(path.join(OUT, "popular.json"), JSON.stringify({
     generatedAt: now.toISOString(),
     dataAsOf: newest || now.toISOString(),
     periods,
+    starPeriods,
     modules: Object.fromEntries([...used].map((n) => [n, lite(byName.get(n))])),
   }))
   fs.writeFileSync(path.join(OUT, "meta.json"), JSON.stringify({

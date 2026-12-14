@@ -25,14 +25,18 @@
     <string name="doctor_disabled">disabled</string>
 
     <string name="popular_title">Popular modules</string>
-    <string name="popular_entry_desc">Most downloaded modules today, this week, month and year</string>
+    <string name="popular_entry_desc">Most downloaded and most starred modules by day, week, month and year</string>
+    <string name="popular_metric_downloads">Most downloaded</string>
+    <string name="popular_metric_stars">Most starred</string>
     <string name="popular_day">Day</string>
     <string name="popular_week">Week</string>
     <string name="popular_month">Month</string>
     <string name="popular_year">Year</string>
     <string name="popular_refresh">Refresh</string>
-    <string name="popular_empty">No downloads recorded for this period</string>
-    <string name="popular_as_of">Data as of %1$s.</string>
+    <string name="popular_empty">No ranking data for this period</string>
+    <string name="popular_as_of">Updated %1$s.</string>
     <string name="popular_exact">Downloads since %1$s</string>
-    <string name="popular_estimated">* Estimated from releases published in this period (exact numbers appear once the app has kept a snapshot that old)</string>
+    <string name="popular_estimated">* Estimated from releases published in this period (exact numbers appear once enough snapshots are stored)</string>
+    <string name="popular_stars_exact">Stars gained since %1$s</string>
+    <string name="popular_stars_estimated">* Estimated from stars of modules created or updated in this period (exact gains appear once enough snapshots are stored)</string>
 </resources>

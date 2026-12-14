@@ -1,5 +1,6 @@
 package io.github.tophtab.lspstore.data.popular
 
+import android.util.Log
 import io.github.tophtab.lspstore.data.remote.LsposedRepoApi
 import io.github.tophtab.lspstore.data.remote.dto.FullModuleIndexDto
 import io.github.tophtab.lspstore.data.remote.dto.PopularIndexDto
@@ -18,7 +19,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
 
 const val STARRY_INDEX_BASE = "https://raw.githubusercontent.com/Starry1513/lsp-store/index"
 private const val STARRY_POPULAR_URL = "$STARRY_INDEX_BASE/popular.json"
@@ -29,6 +32,12 @@ enum class PopularPeriod(val days: Long) {
     WEEK(7),
     MONTH(30),
     YEAR(365),
+}
+
+/** Whether the popular list ranks by downloads or by stars. */
+enum class PopularMetric {
+    DOWNLOADS,
+    STARS,
 }
 
 /**
@@ -46,9 +55,11 @@ data class PopularEntry(
 
 data class PopularRanking(
     val period: PopularPeriod,
+    val metric: PopularMetric = PopularMetric.DOWNLOADS,
     val entries: List<PopularEntry>,
     /** Day of the snapshot the exact numbers are measured against, if any. */
     val baselineDay: LocalDate?,
+    /** Actual time when the index was generated / fetched. */
     val fetchedAt: Instant,
     /** Newest release in the index: the mirror can lag days behind GitHub. */
     val dataAsOf: Instant,
@@ -102,6 +113,7 @@ private data class StarryPopularDto(
     val generatedAt: String? = null,
     val dataAsOf: String? = null,
     val periods: Map<String, StarryPeriodDto> = emptyMap(),
+    val starPeriods: Map<String, StarryPeriodDto> = emptyMap(),
     val modules: Map<String, PopularIndexDto> = emptyMap(),
 )
 
@@ -118,33 +130,59 @@ class PopularRepository(
      * workflow) is fresh and already carries day/week/month/year rankings.
      * The official modules.json lags by about a week, so it is only the fallback.
      */
-    private suspend fun starryRanking(period: PopularPeriod, forceRefresh: Boolean, limit: Int): PopularRanking? {
+    private suspend fun starryRanking(
+        period: PopularPeriod,
+        metric: PopularMetric,
+        forceRefresh: Boolean,
+        limit: Int,
+    ): PopularRanking? {
         val client = http ?: return null
         val cached = starryCache
-        val dto = if (!forceRefresh && cached != null && cached.first.isAfter(Instant.now().minusSeconds(10 * 60))) {
+        val dto = if (!forceRefresh && cached != null && cached.first.isAfter(Instant.now().minusSeconds(3 * 60))) {
             cached.second
         } else {
+            val url = if (forceRefresh) "$STARRY_POPULAR_URL?t=${System.currentTimeMillis()}" else STARRY_POPULAR_URL
             val text = runCatching {
-                client.get(STARRY_POPULAR_URL) {
+                client.get(url) {
+                    if (forceRefresh) header(HttpHeaders.CacheControl, "no-cache")
                     timeout { requestTimeoutMillis = 30_000; socketTimeoutMillis = 30_000 }
                 }.bodyAsText()
-            }.getOrNull() ?: return null
-            val parsed = runCatching { json.decodeFromString(StarryPopularDto.serializer(), text) }.getOrNull() ?: return null
+            }.onFailure { Log.w("PopularRepository", "fetch starry popular failed", it) }.getOrNull() ?: return null
+            val parsed = runCatching { json.decodeFromString(StarryPopularDto.serializer(), text) }
+                .onFailure { Log.w("PopularRepository", "decode starry popular failed", it) }
+                .getOrNull() ?: return null
             starryCache = Instant.now() to parsed
             parsed
         }
         val key = period.name.lowercase()
-        val p = dto.periods[key] ?: return null
+        val p = when (metric) {
+            PopularMetric.DOWNLOADS -> dto.periods[key]
+            PopularMetric.STARS -> dto.starPeriods[key] ?: dto.periods[key]?.let { fallback ->
+                val sorted = fallback.entries.mapNotNull { e ->
+                    val meta = dto.modules[e.name] ?: return@mapNotNull null
+                    val score = if (fallback.exact) (e.starsGained ?: 0) else meta.stargazerCount
+                    if (score <= 0) return@mapNotNull null
+                    e.copy(starsGained = score)
+                }.sortedWith(
+                    compareByDescending<StarryEntryDto> { it.starsGained ?: 0 }
+                        .thenByDescending { it.downloads }
+                        .thenByDescending { it.total },
+                )
+                fallback.copy(entries = sorted)
+            }
+        } ?: return null
         val entries = p.entries.mapNotNull { e ->
             val meta = dto.modules[e.name] ?: return@mapNotNull null
             PopularEntry(meta.toIndexed().module, e.downloads, e.total, e.starsGained, p.exact)
         }.take(limit)
+        val generated = parseInstant(dto.generatedAt) ?: Instant.now()
         return PopularRanking(
             period = period,
+            metric = metric,
             entries = entries,
             baselineDay = p.baseline?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
-            fetchedAt = parseInstant(dto.generatedAt) ?: Instant.now(),
-            dataAsOf = parseInstant(dto.dataAsOf) ?: Instant.now(),
+            fetchedAt = generated,
+            dataAsOf = parseInstant(dto.dataAsOf) ?: generated,
         )
     }
 
@@ -158,8 +196,13 @@ class PopularRepository(
             .filter { !it.isAfter(fetchedAt) }
             .maxOrNull() ?: fetchedAt
 
-    suspend fun ranking(period: PopularPeriod, forceRefresh: Boolean = false, limit: Int = 100): PopularRanking {
-        starryRanking(period, forceRefresh, limit)?.let { return it }
+    suspend fun ranking(
+        period: PopularPeriod,
+        metric: PopularMetric = PopularMetric.DOWNLOADS,
+        forceRefresh: Boolean = false,
+        limit: Int = 100,
+    ): PopularRanking {
+        starryRanking(period, metric, forceRefresh, limit)?.let { return it }
         val (fetchedAt, modules) = index(forceRefresh)
         return withContext(Dispatchers.Default) {
             val snapshots = mutex.withLock { readSnapshots() }
@@ -169,30 +212,42 @@ class PopularRepository(
                 .filter { it.epochDay <= today - period.days }
                 .maxByOrNull { it.epochDay }
             val windowStart = dataAsOf.minusSeconds(period.days * 86_400L)
-            val entries = modules.map { m ->
+            val entries = modules.mapNotNull { m ->
                 if (baseline != null) {
                     val before = baseline.downloads[m.module.packageName]
-                    // A module that did not exist at the baseline: all of its downloads are new.
                     val delta = if (before == null) m.totalDownloads else (m.totalDownloads - before).coerceAtLeast(0)
-                    val starDelta = baseline.stars[m.module.packageName]?.let { m.stars - it }
+                    val beforeStars = baseline.stars[m.module.packageName]
+                    val starDelta = if (beforeStars == null) m.stars else (m.stars - beforeStars).coerceAtLeast(0)
                     PopularEntry(m.module, delta, m.totalDownloads, starDelta, exact = true)
                 } else {
-                    val recent = if (m.createdAt != null && m.createdAt.isAfter(windowStart)) {
+                    val createdInWindow = m.createdAt != null && m.createdAt.isAfter(windowStart)
+                    val activeInWindow = createdInWindow || m.releases.any { it.first.isAfter(windowStart) }
+                    val recent = if (createdInWindow) {
                         m.totalDownloads
                     } else {
                         m.releases.filter { it.first.isAfter(windowStart) }.sumOf { it.second }
                     }
-                    PopularEntry(m.module, recent, m.totalDownloads, null, exact = false)
+                    if (metric == PopularMetric.STARS && !activeInWindow) return@mapNotNull null
+                    PopularEntry(m.module, recent, m.totalDownloads, if (metric == PopularMetric.STARS) m.stars else null, exact = false)
                 }
             }
-                .filter { it.downloads > 0 }
-                .sortedWith(compareByDescending<PopularEntry> { it.downloads }.thenByDescending { it.module.stars })
+                .filter { if (metric == PopularMetric.STARS) (it.starsGained ?: 0) > 0 else it.downloads > 0 }
+                .sortedWith(
+                    if (metric == PopularMetric.STARS) {
+                        compareByDescending<PopularEntry> { it.starsGained ?: 0 }
+                            .thenByDescending { it.module.stars }
+                            .thenByDescending { it.downloads }
+                    } else {
+                        compareByDescending<PopularEntry> { it.downloads }.thenByDescending { it.module.stars }
+                    },
+                )
                 .take(limit)
             PopularRanking(
                 period = period,
+                metric = metric,
                 entries = entries,
                 baselineDay = baseline?.let { LocalDate.ofEpochDay(it.epochDay) },
-                fetchedAt = fetchedAt,
+                fetchedAt = dataAsOf,
                 dataAsOf = dataAsOf,
             )
         }

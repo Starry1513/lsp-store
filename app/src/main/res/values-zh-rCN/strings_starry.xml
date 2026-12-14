@@ -23,14 +23,18 @@
     <string name="doctor_disabled">已停用</string>
 
     <string name="popular_title">热门模块</string>
-    <string name="popular_entry_desc">按一天、一周、一个月、一年的下载量排行</string>
+    <string name="popular_entry_desc">按一天、一周、一个月、一年的下载量或星标排行</string>
+    <string name="popular_metric_downloads">下载最多</string>
+    <string name="popular_metric_stars">星标最多</string>
     <string name="popular_day">一天</string>
     <string name="popular_week">一周</string>
     <string name="popular_month">一个月</string>
     <string name="popular_year">一年</string>
     <string name="popular_refresh">刷新</string>
-    <string name="popular_empty">这个时间段没有下载记录</string>
-    <string name="popular_as_of">数据截至 %1$s。</string>
+    <string name="popular_empty">这个时间段没有排行记录</string>
+    <string name="popular_as_of">数据更新至 %1$s。</string>
     <string name="popular_exact">自 %1$s 以来的下载量</string>
-    <string name="popular_estimated">* 按这段时间内发布的版本的下载量估算（应用存下足够早的快照后会变成精确数字）</string>
+    <string name="popular_estimated">* 按这段时间内发布的版本的下载量估算（存够快照后自动变成精确数字）</string>
+    <string name="popular_stars_exact">自 %1$s 以来的新增星标</string>
+    <string name="popular_stars_estimated">* 按这段时间内新发布或活跃模块的总星标估算（存够快照后自动变成精确增量）</string>
 </resources>
